@@ -80,7 +80,8 @@ describe('multiple source languages', () => {
     const { ds, dir } = await load();
     const paths = defaultPaths({ appData: join(dir, 'app'), outputRoot: join(dir, 'out') });
     const r = await processRun({ inputs: [join(dir, 'a.tmx'), join(dir, 'b.tmx')], filter: { allToAll: true }, format: 'csv', paths, dataset: ds });
-    expect(readdirSync(r.outputDir)).toHaveLength(1);
+    expect(readdirSync(r.outputDir)).toEqual(['CSV']);
+    expect(readdirSync(join(r.outputDir, 'CSV'))).toHaveLength(1);
     expect(r).toMatchObject({ recordsRead: 6, recordsSelected: 4, recordsExported: 4, recordsSkipped: 1, languages: ['de_DE', 'en_GB', 'fr_FR'] });
     expect(r.warnings.join(' ')).toContain('not exported');
     const wb = new ExcelJS.Workbook(); await wb.xlsx.readFile(paths.logFile); const ws = wb.getWorksheet('Processing Log')!;

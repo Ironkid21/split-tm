@@ -1,3 +1,30 @@
+## 2.1.0 — Large-TMX performance and date-filter upgrade
+
+- The Modified Date filter now uses each unit's valid TMX `changedate`; when it is missing or invalid, that unit falls back to `creationdate`. Units with neither usable date are excluded only when a date filter is active.
+- Replaced the per-translation-unit JavaScript object index with chunked typed-array metadata storage and interned string/array dictionaries. Segment text remains streamed and is not retained in the scan index.
+- Facet values and date ranges are accumulated during scanning instead of rescanning all metadata to build the filter panels.
+- Moved TMX scanning, filter previews and export processing to a dedicated Node worker thread so heavy workloads do not block Electron's main/UI coordination thread.
+- Filter previews calculate overall and per-brand counts in one pass. Output combinations are planned in one metadata pass, and multiple selected formats share each combination's selection plan.
+- Large metadata scans yield periodically; skipped-record details are capped in memory while total skipped counts remain accurate.
+- Preserved the approved output hierarchy (Format → optional Approval Status → optional Brand), existing file-combination behaviour, filename rules, language handling and exporters.
+- Added regression coverage for per-unit date fallback, compact-index chunk boundaries and multi-selection planning.
+
+## 2.0.0 — Modified-date filtering
+
+- Changed the date filter to use the TMX `changedate` (Modified Date) instead of `creationdate` (Creation Date).
+- Updated the filter label and available date range to use modified dates.
+- Updated the processing log to identify the selected range as a modified-date range.
+- Added regression coverage confirming that creation dates are ignored and entries without a modified date do not match a date filter.
+
+## 2.0.0 — Output folder hierarchy refinement
+
+- Added the output directory hierarchy: Format → optional Approval Status → optional Brand.
+- Format folders are created only for formats that produce output files.
+- Approval Status and Brand folders are conditional on their respective Separate Files settings.
+- Project, language, and market remain file-level dimensions only and are never used as directory levels.
+- Output directories are created lazily, so empty combinations do not leave empty folders; failed runs clean up the run directory.
+- Added regression coverage for all four Approval/Brand folder-mode combinations and multi-format output.
+
 ## 2.0.0
 
 ### Follow-up fix

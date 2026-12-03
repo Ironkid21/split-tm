@@ -98,12 +98,24 @@ describe('tag-free text', () => {
 });
 
 describe('date filter', () => {
-  it('uses the creation date only (the modified date is ignored)', async () => {
+  it('uses changedate when present and falls back to creationdate when changedate is missing', async () => {
     const d = await load(); // tu 1: created 2026-08-12, modified 2026-09-09; tu 2: created 2026-01-01, no modified date
     const ids = (f: Parameters<typeof filterUnits>[1]) => filterUnits(d.units, f).map((u) => u.tuid);
-    expect(ids({ dateFrom: new Date('2026-08-01T00:00:00Z') })).toEqual(['1']);
-    expect(ids({ dateTo: new Date('2026-02-01T23:59:59Z') })).toEqual(['2']);
-    expect(ids({ dateFrom: new Date('2026-09-01T00:00:00Z') })).toEqual([]); // only matches tu 1's MODIFIED date, so it must not count
-    expect(ids({ dateFrom: new Date('2026-01-01T00:00:00Z'), dateTo: new Date('2026-01-01T23:59:59Z') })).toEqual(['2']); // inclusive bounds
+    expect(ids({ dateFrom: new Date('2026-09-01T00:00:00Z') })).toEqual(['1']);
+    expect(ids({ dateTo: new Date('2026-09-01T23:59:59Z') })).toEqual([]);
+    expect(ids({ dateFrom: new Date('2026-08-01T00:00:00Z') })).toEqual(['1']); // changedate wins over the earlier creationdate
+    expect(ids({ dateFrom: new Date('2026-01-01T00:00:00Z'), dateTo: new Date('2026-01-01T23:59:59Z') })).toEqual(['2']); // missing changedate falls back to creationdate
+  });
+
+  it('falls back when changedate is invalid and excludes units with neither usable date', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'date-fallback-'));
+    const f = join(dir, 'dates.tmx');
+    writeFileSync(f, `<?xml version="1.0"?><tmx version="1.4"><header srclang="en-GB"/><body>` +
+      `<tu tuid="fallback" creationdate="20260102T000000Z" changedate="not-a-date"><tuv xml:lang="en-GB"><seg>A</seg></tuv><tuv xml:lang="fr-FR"><seg>B</seg></tuv></tu>` +
+      `<tu tuid="no-date"><tuv xml:lang="en-GB"><seg>C</seg></tuv><tuv xml:lang="fr-FR"><seg>D</seg></tuv></tu>` +
+      `</body></tmx>`);
+    const d = new Dataset({ keepUnits: true }); await d.addTmx(f, 'dates.tmx');
+    expect(filterUnits(d.units, { dateFrom: new Date('2026-01-02T00:00:00Z'), dateTo: new Date('2026-01-02T23:59:59Z') }).map((u) => u.tuid)).toEqual(['fallback']);
+    expect(filterUnits(d.units, { dateFrom: new Date('2026-01-01T00:00:00Z') }).map((u) => u.tuid)).toEqual(['fallback']);
   });
 });

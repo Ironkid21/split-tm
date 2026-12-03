@@ -10,6 +10,6 @@ export { runStartupMigration } from './upgrade.js';
 export type { UpgradeReport } from './upgrade.js';
 export { loadConfig, saveConfig } from './config.js';
 export { compareVersions } from './semver.js';
-export { applyLanguages, planSelection } from './languages.js';
+export { applyLanguages, planSelection, planSelectionAsync, planSelectionsAsync, previewSelectionAsync } from './languages.js';
 export type { LanguagePlan, Selection } from './languages.js';
 export { csvField, neutralizeFormula } from './csvSafe.js';

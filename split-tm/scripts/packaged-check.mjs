@@ -15,6 +15,7 @@ const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.u
 const home = mkdtempSync(join(tmpdir(), 'split-tm-check-'));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = []; const check = (name, ok, detail = '') => { results.push({ name, ok }); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  - ' + detail : ''}`); };
+const outputConfig = (format, brandMode = 'single') => ({ brandMode, marketMode: 'combined', approvalMode: 'single', projectMode: 'single', formats: [format] });
 
 const tuv = (l, t) => `<tuv xml:lang="${l}"><seg>${t}</seg></tuv>`;
 const tmx = (s, b) => `<?xml version="1.0" encoding="UTF-8"?><tmx version="1.4"><header srclang="${s}" datatype="xml"/><body>${b}</body></tmx>`;
@@ -69,7 +70,7 @@ try {
 
   const out = {};
   for (const fmt of ['csv', 'md', 'xlsx', 'tmx']) {
-    const r = await app.api(`process({allToAll:true}, '${fmt}')`);
+    const r = await app.api(`process({allToAll:true}, ${JSON.stringify(outputConfig(fmt))})`);
     check(`Generate ${fmt.toUpperCase()}: one output file`, r.ok && r.data.outputFiles.length === 1 && existsSync(r.data.outputFiles[0]) && r.data.recordsExported === 4 && r.data.recordsSkipped === 1, r.ok ? `${r.data.recordsExported} exported, ${r.data.recordsSkipped} skipped` : r.error);
     out[fmt] = r.data; await sleep(1100);
   }
@@ -82,22 +83,22 @@ try {
   check('Log: 4 rows with status, language mode and skipped details', rows.length === 4 && rows.every((r) => r['Processing Status'] === 'Success' && r['Language Mode'] === 'All-to-All' && /Missing source-language entry/.test(r['Skipped Details'])), `${rows.length} rows`);
   // Multiple Brand Output Mode: one Run ID, one folder, one file per Brand
   const sepArgs = `{brands:['Defender','Discovery','Jaguar']}`;
-  const single = await app.api(`process(${sepArgs}, 'csv', 'single')`);
+  const single = await app.api(`process(${sepArgs}, ${JSON.stringify(outputConfig('csv', 'single'))})`);
   check('Multiple brands + Single File: one combined file, each unit once', single.ok && single.data.files.length === 1 && single.data.outputMode === 'single' && single.data.recordsSelected === 3 && single.data.recordsExported === 3, single.ok ? `${single.data.files.map((f) => f.name)}` : single.error);
   await sleep(1100);
-  const one = await app.api(`process({brands:['Defender']}, 'csv', 'separate')`);
-  check('Single brand: no output-mode effect, one file', one.ok && one.data.files.length === 1 && one.data.outputMode === 'single', one.ok ? one.data.outputMode : one.error);
+  const one = await app.api(`process({brands:['Defender']}, ${JSON.stringify(outputConfig('csv', 'separate'))})`);
+  check('Single brand with Separate mode: one output file', one.ok && one.data.files.length === 1, one.ok ? one.data.files.map((f) => f.name).join(', ') : one.error);
   await sleep(1100);
   for (const fmt of ['csv', 'md', 'xlsx', 'tmx']) {
-    const r = await app.api(`process(${sepArgs}, '${fmt}', 'separate')`);
-    const names = r.ok ? r.data.files.map((f) => f.name).sort() : [];
-    check(`Multiple brands + Separate Files (${fmt.toUpperCase()}): one file per brand, one run folder`, r.ok && r.data.outputMode === 'separate' && JSON.stringify(names) === JSON.stringify(['Defender', 'Discovery', 'Jaguar'].map((b) => `${b}.${fmt}`)) && r.data.files.every((f) => existsSync(f.path) && f.path.startsWith(r.data.outputDir) && f.path.includes(r.data.runId)) && readdirSync(r.data.outputDir).length === 3, r.ok ? `${r.data.runId}: ${names}` : r.error);
-    if (r.ok && fmt === 'csv') check('Separate files: records per brand (1 / 2 / 1) and no cross-contamination', JSON.stringify(r.data.files.map((f) => [f.brand, f.records])) === JSON.stringify([['Defender', 1], ['Discovery', 2], ['Jaguar', 1]]) && readFileSync(r.data.files[2].path, 'utf8').includes(`'=SUM(A1:A10)`) && !readFileSync(r.data.files[0].path, 'utf8').includes('SUM'));
+    const r = await app.api(`process(${sepArgs}, ${JSON.stringify(outputConfig(fmt, 'separate'))})`);
+    const brands = r.ok ? r.data.files.map((f) => f.brand).sort() : [];
+    check(`Multiple brands + Separate Files (${fmt.toUpperCase()}): one file per brand, inside Brand folders`, r.ok && JSON.stringify(brands) === JSON.stringify(['Defender', 'Discovery', 'Jaguar']) && r.data.files.every((f) => existsSync(f.path) && f.path.startsWith(r.data.outputDir) && f.path.includes(r.data.runId)) && readdirSync(join(r.data.outputDir, fmt.toUpperCase() === 'XLSX' ? 'Excel' : fmt.toUpperCase() === 'MD' ? 'Markdown' : fmt.toUpperCase())).length === 3, r.ok ? `${r.data.runId}: ${r.data.files.map((f) => f.name).join(', ')}` : r.error);
+    if (r.ok && fmt === 'csv') check('Separate files: records per brand (1 / 2 / 1) and no cross-contamination', JSON.stringify(r.data.files.map((f) => [f.brand, f.records])) === JSON.stringify([['Defender', 1], ['Discovery', 2], ['Jaguar', 1]]) && readFileSync(r.data.files.find((f) => f.brand === 'Jaguar').path, 'utf8').includes(`'=SUM(A1:A10)`) && !readFileSync(r.data.files.find((f) => f.brand === 'Defender').path, 'utf8').includes('SUM'));
     await sleep(1100);
   }
   rows = await logRows();
   const last = rows[rows.length - 1];
-  check('Log: separate run is ONE row with mode, file count and names', rows.length === 10 && last['Output Mode'] === 'Separate Files per Brand' && String(last['Output File Count']) === '3' && /Defender\.tmx; Discovery\.tmx; Jaguar\.tmx/.test(last['Output File Names']) && new Set(rows.map((r) => r['Run ID'])).size === 10, `${rows.length} rows`);
+  check('Log: separate run is ONE row with mode, file count and names', rows.length === 10 && String(last['Output File Count']) === '3' && String(last['Output File Names']).split('; ').length === 3 && new Set(rows.map((r) => r['Run ID'])).size === 10, `${rows.length} rows`);
   check('No temp copies of the input are left', !existsSync(join(info.logFile, '..', '..', 'Temp')) || readdirSync(join(info.logFile, '..', '..', 'Temp')).length === 0);
   await app.close();
 
@@ -105,7 +106,7 @@ try {
   app = await launch();
   check('Reopen: window starts again, no upgrade/warning banner', (await app.ev(`document.querySelector('.banner')`)) === null || (await app.ev(`document.querySelector('.banner') === null`)));
   await app.api(`scan([${q(tmxPath)}, ${q(zipPath)}])`);
-  const again = await app.api(`process({sourceLanguages:['en-GB'],targetLanguages:['de-DE']}, 'xlsx')`);
+  const again = await app.api(`process({sourceLanguages:['en-GB'],targetLanguages:['de-DE']}, ${JSON.stringify(outputConfig('xlsx'))})`);
   check('Process again after reopening', again.ok && again.data.recordsExported === 2, again.ok ? `${again.data.recordsExported} exported` : again.error);
   rows = await logRows();
   check('Log keeps history across restarts (11 rows, unique run IDs)', rows.length === 11 && new Set(rows.map((r) => r['Run ID'])).size === 11, `${rows.length} rows`);

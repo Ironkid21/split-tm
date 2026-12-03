@@ -1,8 +1,8 @@
 import { mkdirSync, existsSync, rmSync, rmdirSync } from 'node:fs';
-import { join, extname, basename } from 'node:path';
+import { join, extname, basename, dirname } from 'node:path';
 import { Dataset, NO_BRAND } from './dataset.js';
 import { FilterCriteria, ScanResult, OutputConfiguration } from './model.js';
-import { planSelection, trimUnit, Selection } from './languages.js';
+import { planSelectionAsync, planSelectionsAsync, trimUnit, Selection, compileFilter, matchesCompiled } from './languages.js';
 import { createSink, outLang, plain, Sink } from './exporters.js';
 import { AppPaths } from './paths.js';
 import { newRunId, dateFolder } from './runId.js';
@@ -41,10 +41,10 @@ export interface RunResult {
 const MAX_LISTED = 20;
 function skippedSummary(ds: Dataset, emptySource: number, noTarget: number): { text: string; warnings: string[] } {
   const parts: string[] = [];
-  if (ds.skipped.length) {
+  if (ds.skippedCount) {
     const shown = ds.skipped.slice(0, MAX_LISTED).map((k) => `${k.tuid || '(no tuid)'} [${k.sourceFile}]`).join(', ');
     const reasons = [...new Set(ds.skipped.map((k) => k.reason))].join(' / ');
-    parts.push(`${ds.skipped.length} skipped - ${reasons}: TUID ${shown}${ds.skipped.length > MAX_LISTED ? `, and ${ds.skipped.length - MAX_LISTED} more` : ''}`);
+    parts.push(`${ds.skippedCount} skipped - ${reasons}: TUID ${shown}${ds.skippedCount > ds.skipped.length ? `, and ${ds.skippedCount - ds.skipped.length} more` : ''}`);
   }
   if (emptySource) parts.push(`${emptySource} skipped - source text empty after removing inline tags`);
   if (noTarget) parts.push(`${noTarget} not exported - none of the selected target languages present`);
@@ -71,6 +71,24 @@ export function dimensionFileName(brand: string, approval: string, language: str
   // Preserve letters from every writing system instead of turning non-Latin names into UNKNOWN.
   const token = (v: string) => safeName(v.normalize('NFKC').replace(/[^\p{L}\p{N}]+/gu, '_').replace(/^_+|_+$/g, '').toUpperCase(), 48) || 'UNKNOWN';
   return [token(brand), token(approval), token(language), token(project)].join('_');
+}
+
+/** Stable, human-readable directory names for the selected output formats. */
+export function formatFolderName(format: OutputFormat): string {
+  return ({ xlsx: 'Excel', tmx: 'TMX', csv: 'CSV', md: 'Markdown' } as const)[format];
+}
+
+/** Sanitize a single hierarchy segment; project/language/market are deliberately never passed here. */
+function safeFolderSegment(value: string): string {
+  return safeName(value.normalize('NFKC').replace(/[\\/]+/g, '_').replace(/[<>:\"|?*\u0000-\u001f]/g, '_').replace(/\s+/g, '_'), 80) || 'UNKNOWN';
+}
+
+/** Resolve only the permitted hierarchy: Format -> optional Approval -> optional Brand. */
+export function outputFolderPath(runDir: string, format: OutputFormat, approvalStatus: string, brand: string, config: OutputConfiguration): string {
+  const segments = [runDir, formatFolderName(format)];
+  if (config.approvalMode === 'separate') segments.push(safeFolderSegment(approvalStatus));
+  if (config.brandMode === 'separate') segments.push(safeFolderSegment(brand));
+  return join(...segments);
 }
 
 export async function scanInputs(inputs: string[], _paths: AppPaths, onProgress?: (p: Progress) => void) {
@@ -109,7 +127,7 @@ export async function processRun(opts: {
     'Input File Types': [...new Set(inputs.map((i) => extname(i).slice(1).toLowerCase()))].join('; '),
     'Customer Selection': (filter.customers ?? []).join('; ') || 'All', 'Brand Selection': (filter.brands ?? []).join('; ') || 'All',
     'Project Selection': (filter.projects ?? []).join('; ') || 'All', 'Approval Selection': (filter.approvalStatuses ?? []).join('; ') || 'All',
-    'Date Range': filter.dateFrom || filter.dateTo ? `creation date: ${filter.dateFrom?.toISOString().slice(0, 10) ?? ''}..${filter.dateTo?.toISOString().slice(0, 10) ?? ''}` : 'All',
+    'Date Range': filter.dateFrom || filter.dateTo ? `modified date (creation date fallback): ${filter.dateFrom?.toISOString().slice(0, 10) ?? ''}..${filter.dateTo?.toISOString().slice(0, 10) ?? ''}` : 'All',
     'Source Language': '', 'Target Languages': '', 'Output Format': formats.join('; '), 'Bilingual/Multilingual': '',
     'Language Mode': '', 'Records Read': 0, 'Records Selected': 0, 'Records Exported': 0, 'Records Skipped': 0, 'Skipped Details': '',
     'Output Mode': legacyCall ? (opts.outputMode === 'separate' && (filter.brands?.length ?? 0) > 1 ? 'Separate Files per Brand' : 'Single File') : `Brand:${config.brandMode}; Market:${config.marketMode}; Approval:${config.approvalMode}; Project:${config.projectMode}`,
@@ -119,31 +137,27 @@ export async function processRun(opts: {
   let outDirCreated: string | null = null, finished = false;
   try {
     const ds = opts.dataset ?? (await scanInputs(inputs, paths, onProgress)).ds;
-    const read = ds.index.length + ds.skipped.length;
+    const read = ds.index.length + ds.skippedCount;
     onProgress?.({ stage: 'Filtering', recordsScanned: read, recordsSelected: 0 });
-    const overall = planSelection(ds.index, filter);
+    const overall = await planSelectionAsync(ds.index, filter, { createMask: false });
     const languageMode = { all: 'All', selected: 'Selected', 'all-to-all': 'All-to-All' }[overall.mode];
     if (!overall.count) {
       const sk = skippedSummary(ds, 0, overall.excludedNoTarget);
-      await appendLog(paths.logFile, rec('No matching records', { 'Records Read': read, 'Records Skipped': ds.skipped.length, 'Skipped Details': sk.text, 'Language Mode': languageMode }));
+      await appendLog(paths.logFile, rec('No matching records', { 'Records Read': read, 'Records Skipped': ds.skippedCount, 'Skipped Details': sk.text, 'Language Mode': languageMode }));
       throw new Error(overall.filteredCount ? 'No translation units have both a selected source language and a selected target language. Adjust the language selection and try again.' : 'No records match the selected filters. Adjust the selection and try again.');
     }
     if (!formats.length || formats.some((f) => !['tmx', 'xlsx', 'csv', 'md'].includes(f))) throw new Error('Select at least one supported output format.');
     const outDir = join(paths.outputRoot, dateFolder(start), runId);
-    mkdirSync(outDir, { recursive: true }); outDirCreated = outDir;
+    // The run directory is created lazily with the first real output file, avoiding empty runs/folders.
+    outDirCreated = outDir;
     onProgress?.({ stage: 'Exporting', recordsScanned: read, recordsSelected: overall.count });
 
     type DimGroup = { value?: string; values: string[]; label: string; filterKey: 'brands' | 'approvalStatuses' | 'projects' };
     const unique = (key: 'brands' | 'approvalStatuses' | 'projects') => {
-      const values = new Set<string>();
-      for (const m of ds.index) {
-        const list = key === 'brands' ? (m.brands.length ? m.brands : [NO_BRAND]) : key === 'projects' ? m.projects : [m.approvalStatus];
-        for (const v of list) if (v || key === 'approvalStatuses') values.add(v);
-      }
+      const values = ds.dimensionValues(key);
       const selected = key === 'brands' ? filter.brands : key === 'projects' ? filter.projects : filter.approvalStatuses;
-      // Preserve the user's explicit selection order for predictable output file ordering.
-      // When the dimension is unfiltered, keep a stable alphabetical order from the dataset.
-      return [...new Set(selected?.length ? selected : [...values].sort())];
+      // Preserve the user's explicit selection order; otherwise use stable dataset ordering.
+      return [...new Set(selected?.length ? selected : values)];
     };
     const groups = (key: DimGroup['filterKey'], mode: 'single' | 'separate'): DimGroup[] => {
       const values = unique(key);
@@ -158,12 +172,20 @@ export async function processRun(opts: {
       for (const source of overall.sources) for (const target of overall.targetsUsed) if (source !== target) marketGroups.push({ source, target, label: `${source}-${target}` });
     } else marketGroups.push({ label: overall.sources.length === 1 && overall.targetsUsed.length === 1 ? `${overall.sources[0]}-${overall.targetsUsed[0]}` : 'MULTIPLE_LANGUAGES' });
 
-    interface Job { selection: Selection; file: string; sink: Sink; written: number; format: OutputFormat; brand?: string; approvalStatus?: string; project?: string; market: string }
-    const jobs: Job[] = []; const usedNames = new Set<string>(); const emptyCombos: string[] = [];
-    const safeToken = (v: string) => safeName(v.normalize('NFKC').replace(/[^\p{L}\p{N}]+/gu, '_').replace(/^_+|_+$/g, '').toUpperCase(), 48) || 'UNKNOWN';
+    interface FileJob { format: OutputFormat; file: string; sink: Sink }
+    interface Job { selection: Selection; predicate: ReturnType<typeof compileFilter>; files: FileJob[]; brand?: string; approvalStatus?: string; project?: string; market: string }
+    const candidates: Array<{ filter: FilterCriteria; bg: DimGroup; ag: DimGroup; pg: DimGroup; mg: typeof marketGroups[number] }> = [];
     for (const bg of brandGroups) for (const ag of approvalGroups) for (const pg of projectGroups) for (const mg of marketGroups) {
       const jobFilter: FilterCriteria = { ...filter, brands: bg.values.length ? bg.values : filter.brands, approvalStatuses: filter.approvalStatuses?.length || config.approvalMode === 'separate' ? ag.values : filter.approvalStatuses, projects: filter.projects?.length || config.projectMode === 'separate' ? pg.values : filter.projects, ...(mg.source && mg.target ? { sourceLanguages: [mg.source], targetLanguages: [mg.target], allToAll: false } : {}) };
-      const selection = planSelection(ds.index, jobFilter);
+      candidates.push({ filter: jobFilter, bg, ag, pg, mg });
+    }
+    // Read the compact index once for all combinations. Formats share a single selection plan.
+    const selections = await planSelectionsAsync(ds.index, candidates.map((c) => c.filter));
+    const jobs: Job[] = []; const usedNames = new Set<string>(); const emptyCombos: string[] = [];
+    const safeToken = (v: string) => safeName(v.normalize('NFKC').replace(/[^\p{L}\p{N}]+/gu, '_').replace(/^_+|_+$/g, '').toUpperCase(), 48) || 'UNKNOWN';
+    for (let i = 0; i < candidates.length; i++) {
+      const { filter: jobFilter, bg, ag, pg, mg } = candidates[i];
+      const selection = selections[i];
       if (!selection.count) { emptyCombos.push(`${bg.label} / ${ag.label} / ${mg.label} / ${pg.label}`); continue; }
       const b = bg.values.length > 1 ? 'MULTIPLE_BRANDS' : safeToken(bg.label);
       const a = ag.values.length > 1 ? 'MULTIPLE_STATUSES' : safeToken(ag.label);
@@ -171,41 +193,53 @@ export async function processRun(opts: {
       const pr = pg.values.length > 1 ? 'MULTIPLE_PROJECTS' : safeToken(pg.label);
       const legacyBrandFilter: FilterCriteria = bg.value ? { ...filter, brands: [bg.value] } : filter;
       const base = legacyCall ? safeName(`${outputBaseName(legacyBrandFilter)}${mg.source && mg.target ? `_${mg.source}_${mg.target}` : ''}`) : dimensionFileName(b, a, l, pr);
+      const fileJobs: FileJob[] = [];
       for (const fmt of formats) {
         let name = base, n = 1;
         while (usedNames.has(`${name}.${fmt}`.toLowerCase())) name = `${base} (${++n})`;
         usedNames.add(`${name}.${fmt}`.toLowerCase());
-        const file = join(outDir, `${name}.${fmt}`);
-        const customers = new Set<string>();
-        for (let i = 0; i < ds.index.length; i++) if (selection.mask[i]) customers.add(ds.index[i].customer);
+        const targetDir = outputFolderPath(outDir, fmt, ag.label, bg.label, config);
+        const file = join(targetDir, `${name}.${fmt}`);
+        mkdirSync(dirname(file), { recursive: true });
+        const customers = selection.customers;
         const sink = createSink(fmt, file, { columns: selection.columns, tmx: { srclang: selection.sources.length === 1 ? selection.sources[0] : '*all*', headerAttrs: ds.headerAttrs, customer: customers.size === 1 ? [...customers][0] : undefined } });
-        openSinks.push(sink); createdFiles.push(file);
-        jobs.push({ selection, file, sink, written: 0, format: fmt, brand: bg.value, approvalStatus: ag.value, project: pg.value, market: mg.label });
+        openSinks.push(sink); createdFiles.push(file); fileJobs.push({ format: fmt, file, sink });
       }
+      jobs.push({ selection, predicate: compileFilter(jobFilter), files: fileJobs, brand: bg.value, approvalStatus: ag.value, project: pg.value, market: mg.label });
     }
     if (!jobs.length) throw new Error('No output files could be created for the selected dimension combinations.');
 
-    const emptyOrdinals = new Set<number>(); let handled = 0;
-    await ds.forEachUnit(async (u, ord) => {
+    let emptySourceCount = 0, handled = 0;
+    const needsPlainText = jobs.some((j) => j.files.some((f) => f.format !== 'tmx'));
+    await ds.forEachUnit(async (u, _ord, meta) => {
+      let hasNonTmxMatch = false;
       for (const j of jobs) {
-        if (!j.selection.mask[ord]) continue;
+        if (!matchesCompiled(meta, j.predicate)) continue;
         const t = trimUnit(u, j.selection.sets); if (!t) continue;
-        if (j.format !== 'tmx' && !plain(u.source.text)) emptyOrdinals.add(ord);
-        await j.sink.write(t); j.written++;
+        for (const f of j.files) {
+          if (f.format !== 'tmx') hasNonTmxMatch = true;
+          await f.sink.write(t);
+        }
       }
+      if (needsPlainText && hasNonTmxMatch && !plain(u.source.text)) emptySourceCount++;
       handled++;
     }, (n) => onProgress?.({ stage: 'Exporting', recordsScanned: read, recordsSelected: Math.min(handled, overall.count), currentFile: `${n}` }));
-    const closed = await Promise.all(jobs.map((j) => j.sink.close())); finished = true;
+    const closed = await Promise.all(jobs.flatMap((j) => j.files.map((f) => f.sink.close()))); finished = true;
     const exported = closed.reduce((t, c) => t + c.exported, 0);
-    const files: OutputFileInfo[] = jobs.map((j, i) => ({ name: basename(j.file), path: j.file, brand: j.brand, approvalStatus: j.approvalStatus, project: j.project, market: j.market, format: j.format, records: closed[i].exported }));
-    const sk = skippedSummary(ds, emptyOrdinals.size, overall.excludedNoTarget);
+    const files: OutputFileInfo[] = [];
+    let closeIndex = 0;
+    for (const j of jobs) for (const f of j.files) {
+      const result = closed[closeIndex++];
+      files.push({ name: basename(f.file), path: f.file, brand: j.brand, approvalStatus: j.approvalStatus, project: j.project, market: j.market, format: f.format, records: result.exported });
+    }
+    const sk = skippedSummary(ds, emptySourceCount, overall.excludedNoTarget);
     if (emptyCombos.length) {
       if (legacyCall && config.brandMode === 'separate') {
         const missing = brandGroups.filter((g) => !jobs.some((j) => j.brand === g.value)).map((g) => g.value).filter(Boolean);
         for (const b of missing) sk.warnings.push(`No file created for Brand "${b}": no records match the other selected filters and languages`);
       } else sk.warnings.push(`${emptyCombos.length} empty output combination(s) were skipped: ${emptyCombos.slice(0, 12).join('; ')}${emptyCombos.length > 12 ? '; …' : ''}`);
     }
-    const skipped = ds.skipped.length + emptyOrdinals.size;
+    const skipped = ds.skippedCount + emptySourceCount;
     onProgress?.({ stage: 'Logging', recordsScanned: read, recordsSelected: overall.count });
     const end = now();
     await appendLog(paths.logFile, rec('Success', {
@@ -222,7 +256,8 @@ export async function processRun(opts: {
     if (!finished && outDirCreated) {
       await Promise.all(openSinks.map((k) => k.close().catch(() => undefined)));
       for (const f of createdFiles) rmSync(f, { force: true });
-      try { rmdirSync(outDirCreated); } catch { /* non-empty or already removed */ }
+      rmSync(outDirCreated, { recursive: true, force: true });
+      try { rmdirSync(dirname(outDirCreated)); } catch { /* retain the date folder when another run exists */ }
     }
     const msg = (e as Error).message;
     if (!msg.startsWith('No records match') && !msg.startsWith('No translation units have')) {

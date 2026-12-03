@@ -19,7 +19,8 @@ describe('runs', () => {
     expect(a.runId).toBe('RUN_20261011_134500');
     expect(b.runId).not.toBe(a.runId);
     expect(a.outputDir).toContain(join('2026-10-11', a.runId));
-    expect(readdirSync(a.outputDir)).toEqual(['Range Rover.csv']);
+    expect(readdirSync(a.outputDir)).toEqual(['CSV']);
+    expect(readdirSync(join(a.outputDir, 'CSV'))).toEqual(['Range Rover.csv']);
     expect(await rows(p.logFile)).toBe(3);
     expect(existsSync(join(p.appData, 'Logs'))).toBe(true);
     expect(readdirSync(p.appData)).toEqual(['Logs']); // no Temp folder: inputs are streamed, never copied to disk

@@ -179,7 +179,7 @@ function Select(p: { data: Scanned; filter: FilterCriteria; formats: OutputForma
   const { scan, facets } = p.data; const st = p.state; const set = p.set;
   const brandEntries: [string, number][] = [...Object.entries(facets.brands), ...(facets.noBrand ? [[NO_BRAND, facets.noBrand] as [string, number]] : [])];
   const none = p.selected === 0;
-  const dMin = day(scan.minCreation), dMax = day(scan.maxCreation);
+  const dMin = day(scan.minModified), dMax = day(scan.maxModified);
   return (
     <div className="select">
       {page === 'filters' && <>
@@ -211,11 +211,12 @@ function Select(p: { data: Scanned; filter: FilterCriteria; formats: OutputForma
           <ChecklistPanel title="Target language" entries={Object.entries(facets.targetLanguages)} value={st.targets} onChange={set.setTargets} label={langLabel} disabled={st.allToAll} compact hint={st.allToAll ? 'All-to-All is on.' : 'Leave empty for all targets.'} />
           <ChecklistPanel title="Project" entries={Object.entries(facets.projects)} value={st.projects} onChange={set.setProjects} compact searchable hint="Leave empty for all." />
           <section className="panel mini">
-            <h2>Creation date <span className="count">range</span></h2>
+            <h2>Modified date <span className="count">range</span></h2>
             <div className="row two">
               <label className="field">From<input type="date" value={st.from} min={dMin} max={dMax} onChange={(e) => set.setFrom(e.target.value)} /></label>
               <label className="field">To<input type="date" value={st.to} min={dMin} max={dMax} onChange={(e) => set.setTo(e.target.value)} /></label>
             </div>
+            <p className="hint">Uses TMX changedate; falls back to creationdate only when changedate is missing or invalid.</p>
             {dMin && <p className="hint">Data spans {dMin} to {dMax}</p>}
           </section>
           <section className="panel mini">

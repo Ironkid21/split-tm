@@ -19,12 +19,21 @@ export interface TranslationUnit {
   metadata: Record<string, string[]>;
 }
 
-/** Compact per-unit record kept in memory after scanning (no segment text). Strings and arrays are shared between units. */
+/** Decoded view of one compact metadata record. Production storage uses typed arrays and dictionary IDs. */
 export interface UnitMeta {
   customer: string; projects: string[]; brands: string[]; approvalStatus: string; translationStatus: string;
-  creation: number | null; modified: number | null; srcLang: string; tgtLangs: string[];
+  /** Effective date for filtering: changedate when valid, otherwise creationdate; stored as UTC epoch day. */
+  effectiveDate: number | null; srcLang: string; tgtLangs: string[];
   /** 32-bit fingerprint of the TUID, used to detect that the input changed between the scan and the export. */
   fp: number;
+}
+
+/** Read-only metadata index. Numeric access is retained for compatibility with small test fixtures. */
+export interface UnitMetaStore {
+  readonly length: number;
+  readonly [index: number]: UnitMeta;
+  get(index: number): UnitMeta;
+  getInto?(index: number, target: UnitMeta): UnitMeta;
 }
 
 export interface ScanResult {

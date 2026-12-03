@@ -75,7 +75,8 @@ describe('Multiple Brand output mode', () => {
     expect(r.outputMode).toBe('separate');
     expect(r.files.map((f) => f.name)).toEqual(['A.csv', 'B.csv', 'C.csv']);
     expect(r.files.every((f) => f.path.includes(r.runId) && f.path.startsWith(r.outputDir))).toBe(true);
-    expect(readdirSync(r.outputDir).sort()).toEqual(['A.csv', 'B.csv', 'C.csv']);
+    expect(readdirSync(r.outputDir)).toEqual(['CSV']);
+    expect(readdirSync(join(r.outputDir, 'CSV')).sort()).toEqual(['A.csv', 'B.csv', 'C.csv']);
     expect(r.files.map((f) => f.records)).toEqual([3, 3, 2]);            // A: tu1,2,6  B: tu1,3,7  C: tu4,6
     expect(r.recordsSelected).toBe(6); expect(r.recordsExported).toBe(8);  // multi-brand units appear in each of their brand files
     expect(readdirSync(join(paths.outputRoot)).length).toBe(1);           // a single dated folder

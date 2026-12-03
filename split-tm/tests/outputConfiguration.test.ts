@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { Dataset } from '../src/engine/dataset';
 import { processRun, dimensionFileName } from '../src/engine/processor';
 import { defaultPaths } from '../src/engine/paths';
+import { planSelectionsAsync } from '../src/engine/languages';
 import type { OutputConfiguration } from '../src/engine/model';
 
 const tuv = (lang: string, text: string) => `<tuv xml:lang="${lang}"><seg>${text}</seg></tuv>`;
@@ -41,7 +42,19 @@ describe('Split TM 2.0 output configuration', () => {
     expect(result.files.map((f) => f.format)).toEqual(['csv', 'tmx', 'csv', 'tmx']);
     expect(result.files.map((f) => f.records)).toEqual([1, 1, 1, 1]);
     expect(result.warnings.join(' ')).toContain('empty output combination');
-    expect(readdirSync(result.outputDir).length).toBe(4);
+    expect(readdirSync(result.outputDir).sort()).toEqual(['CSV', 'TMX']);
+    expect(readdirSync(join(result.outputDir, 'CSV'))).toHaveLength(2);
+    expect(readdirSync(join(result.outputDir, 'TMX'))).toHaveLength(2);
+  });
+
+  it('plans all output combinations from one metadata pass without per-job masks', async () => {
+    const { dataset } = await setup();
+    const selections = await planSelectionsAsync(dataset.index, [
+      { brands: ['A'], approvalStatuses: ['approved'] },
+      { brands: ['B'], approvalStatuses: ['review'] },
+    ]);
+    expect(selections.map((selection) => selection.count)).toEqual([1, 1]);
+    expect(selections.every((selection) => selection.mask === null)).toBe(true);
   });
 
   it('preserves non-Latin characters in generated filename tokens', () => {

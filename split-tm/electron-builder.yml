@@ -9,6 +9,8 @@ files:
   - package.json
   - "!**/*.map"
 asar: true
+asarUnpack:
+  - dist/main/engineWorker.cjs
 compression: normal
 artifactName: "Split-TM-${version}-${os}-${arch}.${ext}"
 electronFuses:

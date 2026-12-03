@@ -1,8 +1,9 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron';
+import { Worker } from 'node:worker_threads';
 import { existsSync } from 'node:fs';
 import { join, extname } from 'node:path';
-import { Dataset, planSelection, processRun, scanInputs, defaultPaths, APP_VERSION, runStartupMigration, loadConfig, saveConfig } from '../engine/index';
-import type { UpgradeReport } from '../engine/index';
+import { defaultPaths, APP_VERSION, runStartupMigration, loadConfig, saveConfig } from '../engine/index';
+import type { UpgradeReport, RunResult } from '../engine/index';
 import type { FilterCriteria, OutputConfiguration } from '../engine/index';
 import type { Result, Scanned } from '../shared/api';
 import { runSmoke } from './smoke';
@@ -19,8 +20,39 @@ if (!DEVTOOLS && DEBUG_SWITCHES.some((sw) => app.commandLine.hasSwitch(sw))) app
 app.setPath('userData', join(defaultPaths().appData, 'Browser'));
 
 let win: BrowserWindow | null = null;
-let session: { inputs: string[]; ds: Dataset } | null = null;
 let busy = false;
+let scansPending = 0;
+let scanGeneration = 0;
+let hasSession = false;
+let engineWorker: Worker | null = null;
+let requestId = 0;
+const pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
+
+function getEngineWorker(): Worker {
+  if (engineWorker) return engineWorker;
+  const workerFile = app.isPackaged
+    ? join(process.resourcesPath, 'app.asar.unpacked', 'dist', 'main', 'engineWorker.cjs')
+    : join(__dirname, 'engineWorker.cjs');
+  const worker = new Worker(workerFile);
+  worker.on('message', (message: { id?: number; type?: string; data?: unknown; ok?: boolean; error?: string }) => {
+    if (message.type === 'progress') { win?.webContents.send('progress', message.data); return; }
+    if (typeof message.id !== 'number') return;
+    const waiter = pending.get(message.id); if (!waiter) return; pending.delete(message.id);
+    if (message.ok) waiter.resolve(message.data); else waiter.reject(new Error(message.error ?? 'The processing worker failed.'));
+  });
+  worker.on('error', (error: Error) => { for (const waiter of pending.values()) waiter.reject(error); pending.clear(); engineWorker = null; hasSession = false; });
+  worker.on('exit', (code) => { if (engineWorker === worker) engineWorker = null; if (code !== 0) { const error = new Error(`The processing worker stopped unexpectedly (exit ${code}).`); for (const waiter of pending.values()) waiter.reject(error); pending.clear(); hasSession = false; } });
+  engineWorker = worker; return worker;
+}
+
+function engineRequest<T>(type: string, payload: Record<string, unknown> = {}): Promise<T> {
+  const worker = getEngineWorker(); const id = ++requestId;
+  return new Promise<T>((resolve, reject) => {
+    pending.set(id, { resolve: (value) => resolve(value as T), reject });
+    try { worker.postMessage({ id, type, ...payload }); }
+    catch (error) { pending.delete(id); reject(error instanceof Error ? error : new Error(String(error))); }
+  });
+}
 
 const appData = () => defaultPaths().appData;
 let upgrade: UpgradeReport | null = null;
@@ -42,28 +74,29 @@ function register() {
   ipcMain.handle('scan', (_e, inputs: string[]) => wrap<Scanned>(async () => {
     if (busy) throw new Error('A run is already in progress.');
     if (!Array.isArray(inputs) || inputs.some((i) => typeof i !== 'string' || !['.tmx', '.zip'].includes(extname(i).toLowerCase())))
-      throw new Error('Only .tmx and .zip files can be added.');
-    session = null;
-    const { ds, scan } = await scanInputs(inputs, paths(), (p) => win?.webContents.send('progress', p));
-    session = { inputs, ds };
-    return { scan, facets: ds.facets(), skipped: ds.skipped.slice(0, 50) };
+      throw new Error('Only .tmx or .zip files can be added.');
+    const generation = ++scanGeneration; scansPending++; hasSession = false;
+    try {
+      const result = await engineRequest<Scanned>('scan', { inputs, paths: paths() });
+      if (generation === scanGeneration) hasSession = true;
+      return result;
+    } catch (error) {
+      if (generation === scanGeneration) hasSession = false;
+      throw error;
+    } finally { scansPending--; }
   }));
-  ipcMain.handle('count', (_e, f: FilterCriteria) => wrap(() => (session ? planSelection(session.ds.index, f).count : 0)));
-  ipcMain.handle('preview', (_e, f: FilterCriteria) => wrap(() => {
-    if (!session) return { count: 0, perBrand: {} };
-    const perBrand: Record<string, number> = {};
-    if ((f.brands?.length ?? 0) > 1) for (const b of f.brands!) perBrand[b] = planSelection(session.ds.index, { ...f, brands: [b] }).count;
-    return { count: planSelection(session.ds.index, f).count, perBrand };
-  }));
-  ipcMain.handle('closeApp', () => wrap(() => { app.quit(); return true as const; }));
+  ipcMain.handle('count', (_e, f: FilterCriteria) => wrap(async () => hasSession ? engineRequest<number>('count', { filter: f }) : 0));
+  ipcMain.handle('preview', (_e, f: FilterCriteria) => wrap(async () => hasSession ? engineRequest<{ count: number; perBrand: Record<string, number> }>('preview', { filter: f }) : { count: 0, perBrand: {} }));
+  ipcMain.handle('closeApp', () => wrap(() => { void engineWorker?.terminate(); engineWorker = null; app.quit(); return true as const; }));
   ipcMain.handle('process', (_e, filter: FilterCriteria, config: OutputConfiguration) => wrap(async () => {
-    if (!session) throw new Error('Add files and scan them first.');
+    if (!hasSession) throw new Error('Add files and scan them first.');
+    if (scansPending) throw new Error('File scanning is still in progress. Please wait for the scan to finish.');
     if (busy) throw new Error('A run is already in progress.');
     if (!config || !Array.isArray(config.formats) || !config.formats.length || config.formats.some((f) => !['tmx', 'xlsx', 'csv', 'md'].includes(f))) throw new Error('Select at least one supported output format.');
     if (!['single', 'separate'].includes(config.brandMode) || !['combined', 'individual'].includes(config.marketMode) || !['single', 'separate'].includes(config.approvalMode) || !['single', 'separate'].includes(config.projectMode)) throw new Error('Invalid output configuration.');
     busy = true;
     try {
-      return await processRun({ inputs: session.inputs, filter, outputConfig: config, paths: paths(), dataset: session.ds, onProgress: (p) => win?.webContents.send('progress', p) });
+      return await engineRequest<RunResult>('process', { filter, config, paths: paths() });
     } finally { busy = false; }
   }));
   ipcMain.handle('chooseOutputRoot', () => wrap(async () => {
@@ -105,5 +138,6 @@ else {
     register(); createWindow();
     if (!app.isPackaged && process.env.SPLITTM_SMOKE) win!.webContents.once('did-finish-load', () => void runSmoke(win!, process.env.SPLITTM_SMOKE!).then(() => app.quit()));
   });
+  app.on('before-quit', () => { void engineWorker?.terminate(); engineWorker = null; });
   app.on('window-all-closed', () => app.quit());
 }
