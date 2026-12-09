@@ -28,13 +28,30 @@ async function setup(contents = tmx) {
 
 describe('Split TM 2.0 output configuration', () => {
   it('creates the valid independent dimension combinations in every selected format', async () => {
-    const { input, dataset, paths } = await setup();
+    // TMX defines one source language per document through header@srclang.
+    // Use one document per source language; the previous fixture placed a
+    // German source TU under an English srclang header, making it English-source
+    // data from the parser's point of view.
+    const dir = mkdtempSync(join(tmpdir(), 'split-tm-v2-'));
+    const inputEn = join(dir, 'english.tmx');
+    const inputDe = join(dir, 'german.tmx');
+    writeFileSync(inputEn, `<?xml version="1.0"?><tmx version="1.4"><header srclang="en-GB"/><body>${
+      unit(1, 'A', 'approved', 'P1', 'en-GB', 'fr-FR')
+    }</body></tmx>`);
+    writeFileSync(inputDe, `<?xml version="1.0"?><tmx version="1.4"><header srclang="de-DE"/><body>${
+      unit(2, 'B', 'review', 'P2', 'de-DE', 'en-GB')
+    }</body></tmx>`);
+    const dataset = new Dataset();
+    await dataset.addTmx(inputEn, 'english.tmx');
+    await dataset.addTmx(inputDe, 'german.tmx');
+    const paths = defaultPaths({ appData: join(dir, 'app'), outputRoot: join(dir, 'out') });
+    const inputs = [inputEn, inputDe];
     const config: OutputConfiguration = {
       brandMode: 'separate', marketMode: 'individual',
       approvalMode: 'separate', projectMode: 'separate',
       formats: ['csv', 'tmx'],
     };
-    const result = await processRun({ inputs: [input], filter: {}, outputConfig: config, paths, dataset });
+    const result = await processRun({ inputs, filter: {}, outputConfig: config, paths, dataset });
 
     expect(result.outputConfig).toEqual(config);
     expect(result.formats).toEqual(['csv', 'tmx']);
