@@ -78,10 +78,14 @@ describe('Multiple Brand output mode', () => {
     expect(r.files.map((f) => f.name)).toEqual(['A_en-GB_de-DE_fr-FR.csv', 'B_de-DE_en-GB.csv', 'B_en-GB_de-DE_fr-FR.csv', 'C_en-GB_de-DE_fr-FR.csv']);
     expect(r.files.every((f) => f.path.includes(r.runId) && f.path.startsWith(r.outputDir))).toBe(true);
     expect(readdirSync(r.outputDir)).toEqual(['CSV']);
-    // Source-language directories sit beneath the selected format.
-    expect(readdirSync(join(r.outputDir, 'CSV')).sort()).toEqual(['de-DE', 'en-GB']);
-    expect(readdirSync(join(r.outputDir, 'CSV', 'de-DE'))).toEqual(['B_de-DE_en-GB.csv']);
-    expect(readdirSync(join(r.outputDir, 'CSV', 'en-GB')).sort()).toEqual(['A_en-GB_de-DE_fr-FR.csv', 'B_en-GB_de-DE_fr-FR.csv', 'C_en-GB_de-DE_fr-FR.csv']);
+    // Separate brand folders precede the source-language folders.
+    expect(readdirSync(join(r.outputDir, 'CSV')).sort()).toEqual(['A', 'B', 'C']);
+    expect(readdirSync(join(r.outputDir, 'CSV', 'A'))).toEqual(['en-GB']);
+    expect(readdirSync(join(r.outputDir, 'CSV', 'B')).sort()).toEqual(['de-DE', 'en-GB']);
+    expect(readdirSync(join(r.outputDir, 'CSV', 'B', 'de-DE'))).toEqual(['B_de-DE_en-GB.csv']);
+    expect(readdirSync(join(r.outputDir, 'CSV', 'A', 'en-GB'))).toEqual(['A_en-GB_de-DE_fr-FR.csv']);
+    expect(readdirSync(join(r.outputDir, 'CSV', 'B', 'en-GB'))).toEqual(['B_en-GB_de-DE_fr-FR.csv']);
+    expect(readdirSync(join(r.outputDir, 'CSV', 'C', 'en-GB'))).toEqual(['C_en-GB_de-DE_fr-FR.csv']);
     expect(r.files.map((f) => f.records)).toEqual([3, 1, 2, 2]);            // source-specific: A en, B de, B en, C en
     expect(r.recordsSelected).toBe(6); expect(r.recordsExported).toBe(8);  // multi-brand units appear in each of their brand files
     expect(readdirSync(join(paths.outputRoot)).length).toBe(1);           // a single dated folder

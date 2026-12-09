@@ -43,8 +43,15 @@ describe('Split TM 2.0 output configuration', () => {
     expect(result.files.map((f) => f.records)).toEqual([1, 1, 1, 1]);
     expect(result.warnings.join(' ')).toContain('empty output combination');
     expect(readdirSync(result.outputDir).sort()).toEqual(['CSV', 'TMX']);
-    expect(readdirSync(join(result.outputDir, 'CSV')).sort()).toEqual(['de-DE', 'en-GB']);
-    expect(readdirSync(join(result.outputDir, 'TMX')).sort()).toEqual(['de-DE', 'en-GB']);
+    // Hierarchy is Format -> Approval -> Brand -> Source Language.
+    for (const format of ['CSV', 'TMX']) {
+      const formatDir = join(result.outputDir, format);
+      expect(readdirSync(formatDir).sort()).toEqual(['approved', 'review']);
+      expect(readdirSync(join(formatDir, 'approved'))).toEqual(['A']);
+      expect(readdirSync(join(formatDir, 'approved', 'A'))).toEqual(['en-GB']);
+      expect(readdirSync(join(formatDir, 'review'))).toEqual(['B']);
+      expect(readdirSync(join(formatDir, 'review', 'B'))).toEqual(['de-DE']);
+    }
   });
 
   it('plans all output combinations from one metadata pass without per-job masks', async () => {

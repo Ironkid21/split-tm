@@ -100,8 +100,13 @@ describe('multiple source languages', () => {
     const paths = defaultPaths({ appData: join(dir, 'app2'), outputRoot: join(dir, 'out2') });
     const r = await processRun({ inputs: [join(dir, 'a.tmx')], filter: { sourceLanguages: ['en-GB', 'de-DE'], targetLanguages: ['en-GB', 'fr-FR'] }, format: 'tmx', paths, dataset: ds });
     expect(r.files).toHaveLength(2);
-    const germanSource = readFileSync(r.files.find((f) => f.path.includes('de-DE'))!.path, 'utf8');
-    const englishSource = readFileSync(r.files.find((f) => f.path.includes('en-GB'))!.path, 'utf8');
+    // Resolve by the source-language directory, not substring matching: both
+    // filenames contain the full selected language set.
+    const germanFile = r.files.find((f) => f.path.split(/[\\/]/).at(-2) === 'de-DE');
+    const englishFile = r.files.find((f) => f.path.split(/[\\/]/).at(-2) === 'en-GB');
+    expect(germanFile).toBeDefined(); expect(englishFile).toBeDefined();
+    const germanSource = readFileSync(germanFile!.path, 'utf8');
+    const englishSource = readFileSync(englishFile!.path, 'utf8');
     expect(germanSource).toContain('srclang="de-DE"'); expect(germanSource).toContain('Danke');
     expect(englishSource).toContain('srclang="en-GB"'); expect(englishSource).toContain('xml:lang="fr-FR"');
     expect(englishSource).not.toContain('Tschüss'); expect(englishSource).not.toContain('Kein Quelltext'); // de target of an en unit / unit without source

@@ -8,8 +8,8 @@ import { defaultPaths } from '../src/engine/paths';
 import type { OutputConfiguration } from '../src/engine/model';
 
 const tuv = (lang: string, text: string) => `<tuv xml:lang="${lang}"><seg>${text}</seg></tuv>`;
-const unit = (id: number, brand: string, approval: string, project: string) =>
-  `<tu tuid="${id}"><prop type="JLR">${brand}</prop><prop type="x-xtm-status">${approval}</prop><prop type="x-Project">${project}</prop>${tuv('en-GB', `source ${id}`)}${tuv('fr-FR', `target ${id}`)}</tu>`;
+const unit = (id: number, brand: string, approval: string, project: string, sourceLanguage = 'en-GB') =>
+  `<tu tuid="${id}"><prop type="JLR">${brand}</prop><prop type="x-xtm-status">${approval}</prop><prop type="x-Project">${project}</prop>${tuv(sourceLanguage, `source ${id}`)}${tuv('fr-FR', `target ${id}`)}</tu>`;
 const inputText = `<?xml version="1.0"?><tmx version="1.4"><header srclang="en-GB"/><body>${
   unit(1, 'DOVE', 'Approved', 'Project A') +
   unit(2, 'REX', 'Approved', 'Project B') +
@@ -76,15 +76,17 @@ describe('output folder hierarchy', () => {
 
   it("creates one source-language folder per source and keeps that source's target files inside it", async () => {
     const root = mkdtempSync(join(tmpdir(), 'split-tm-multi-source-'));
-    const input = join(root, 'multi.tmx');
-    const multi = `<?xml version="1.0"?><tmx version="1.4"><header srclang="en-GB"/><body>${
-      unit(10, 'DOVE', 'Approved', 'P1') +
-      `<tu tuid="11"><prop type="JLR">DOVE</prop><prop type="x-xtm-status">Approved</prop><prop type="x-Project">P1</prop>${tuv('de-DE', 'German source')}${tuv('fr-FR', 'French target')}${tuv('it-IT', 'Italian target')}</tu>`
-    }</body></tmx>`;
-    writeFileSync(input, multi);
-    const dataset = new Dataset(); await dataset.addTmx(input, 'multi.tmx');
+    // A TMX document has one header-level source language. Use one file per
+    // source language so each translation unit agrees with its TMX header.
+    const englishInput = join(root, 'english.tmx');
+    const germanInput = join(root, 'german.tmx');
+    writeFileSync(englishInput, `<?xml version="1.0"?><tmx version="1.4"><header srclang="en-GB"/><body>${unit(10, 'DOVE', 'Approved', 'P1', 'en-GB')}</body></tmx>`);
+    writeFileSync(germanInput, `<?xml version="1.0"?><tmx version="1.4"><header srclang="de-DE"/><body>${unit(11, 'DOVE', 'Approved', 'P1', 'de-DE')}</body></tmx>`);
+    const dataset = new Dataset();
+    await dataset.addTmx(englishInput, 'english.tmx');
+    await dataset.addTmx(germanInput, 'german.tmx');
     const paths = defaultPaths({ appData: join(root, 'app'), outputRoot: join(root, 'out') });
-    const r = await processRun({ inputs: [input], filter: {}, paths, dataset, outputConfig: { brandMode: 'single', marketMode: 'combined', approvalMode: 'single', projectMode: 'single', formats: ['csv'] } });
+    const r = await processRun({ inputs: [englishInput, germanInput], filter: {}, paths, dataset, outputConfig: { brandMode: 'single', marketMode: 'combined', approvalMode: 'single', projectMode: 'single', formats: ['csv'] } });
     expect(dirs(join(r.outputDir, 'CSV'))).toEqual(['de-DE', 'en-GB']);
     expect(readdirSync(join(r.outputDir, 'CSV', 'en-GB'))).toHaveLength(1);
     expect(readdirSync(join(r.outputDir, 'CSV', 'de-DE'))).toHaveLength(1);
