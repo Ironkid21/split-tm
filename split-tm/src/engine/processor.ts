@@ -78,16 +78,18 @@ export function formatFolderName(format: OutputFormat): string {
   return ({ xlsx: 'Excel', tmx: 'TMX', csv: 'CSV', md: 'Markdown' } as const)[format];
 }
 
-/** Sanitize a single hierarchy segment; project/language/market are deliberately never passed here. */
+/** Sanitize a single hierarchy segment before using it as an output directory name. */
 function safeFolderSegment(value: string): string {
   return safeName(value.normalize('NFKC').replace(/[\\/]+/g, '_').replace(/[<>:\"|?*\u0000-\u001f]/g, '_').replace(/\s+/g, '_'), 80) || 'UNKNOWN';
 }
 
-/** Resolve only the permitted hierarchy: Format -> optional Approval -> optional Brand. */
-export function outputFolderPath(runDir: string, format: OutputFormat, approvalStatus: string, brand: string, config: OutputConfiguration): string {
+/** Resolve the output hierarchy: Format -> optional Approval -> optional Brand -> Source Language. */
+export function outputFolderPath(runDir: string, format: OutputFormat, approvalStatus: string, brand: string, sourceLanguage: string, config: OutputConfiguration): string {
   const segments = [runDir, formatFolderName(format)];
   if (config.approvalMode === 'separate') segments.push(safeFolderSegment(approvalStatus));
   if (config.brandMode === 'separate') segments.push(safeFolderSegment(brand));
+  // Every exported file belongs to exactly one source language. Target languages remain file-level.
+  segments.push(safeFolderSegment(sourceLanguage));
   return join(...segments);
 }
 
@@ -167,16 +169,20 @@ export async function processRun(opts: {
     const brandGroups = groups('brands', config.brandMode);
     const approvalGroups = groups('approvalStatuses', config.approvalMode);
     const projectGroups = groups('projects', config.projectMode);
-    const marketGroups: Array<{ source?: string; target?: string; label: string }> = [];
+    const marketGroups: Array<{ source: string; target?: string; label: string }> = [];
     if (config.marketMode === 'individual') {
       for (const source of overall.sources) for (const target of overall.targetsUsed) if (source !== target) marketGroups.push({ source, target, label: `${source}-${target}` });
-    } else marketGroups.push({ label: overall.sources.length === 1 && overall.targetsUsed.length === 1 ? `${overall.sources[0]}-${overall.targetsUsed[0]}` : 'MULTIPLE_LANGUAGES' });
+    } else {
+      // Combined means all selected targets for one source stay in one file.
+      // A source-specific folder cannot safely contain a file mixing multiple sources.
+      for (const source of overall.sources) marketGroups.push({ source, label: `${source}-ALL-TARGETS` });
+    }
 
     interface FileJob { format: OutputFormat; file: string; sink: Sink }
     interface Job { selection: Selection; predicate: ReturnType<typeof compileFilter>; files: FileJob[]; brand?: string; approvalStatus?: string; project?: string; market: string }
     const candidates: Array<{ filter: FilterCriteria; bg: DimGroup; ag: DimGroup; pg: DimGroup; mg: typeof marketGroups[number] }> = [];
     for (const bg of brandGroups) for (const ag of approvalGroups) for (const pg of projectGroups) for (const mg of marketGroups) {
-      const jobFilter: FilterCriteria = { ...filter, brands: bg.values.length ? bg.values : filter.brands, approvalStatuses: filter.approvalStatuses?.length || config.approvalMode === 'separate' ? ag.values : filter.approvalStatuses, projects: filter.projects?.length || config.projectMode === 'separate' ? pg.values : filter.projects, ...(mg.source && mg.target ? { sourceLanguages: [mg.source], targetLanguages: [mg.target], allToAll: false } : {}) };
+      const jobFilter: FilterCriteria = { ...filter, brands: bg.values.length ? bg.values : filter.brands, approvalStatuses: filter.approvalStatuses?.length || config.approvalMode === 'separate' ? ag.values : filter.approvalStatuses, projects: filter.projects?.length || config.projectMode === 'separate' ? pg.values : filter.projects, sourceLanguages: [mg.source], targetLanguages: mg.target ? [mg.target] : (filter.allToAll ? undefined : filter.targetLanguages), allToAll: false };
       candidates.push({ filter: jobFilter, bg, ag, pg, mg });
     }
     // Read the compact index once for all combinations. Formats share a single selection plan.
@@ -189,16 +195,17 @@ export async function processRun(opts: {
       if (!selection.count) { emptyCombos.push(`${bg.label} / ${ag.label} / ${mg.label} / ${pg.label}`); continue; }
       const b = bg.values.length > 1 ? 'MULTIPLE_BRANDS' : safeToken(bg.label);
       const a = ag.values.length > 1 ? 'MULTIPLE_STATUSES' : safeToken(ag.label);
-      const l = mg.source && mg.target ? `${safeToken(mg.source)}-${safeToken(mg.target)}` : mg.label === 'MULTIPLE_LANGUAGES' ? 'MULTIPLE_LANGUAGES' : safeToken(mg.label);
+      const languageCodes = [mg.source, ...(mg.target ? [mg.target] : selection.targetsUsed)];
+      const l = languageCodes.map(safeToken).join('-');
       const pr = pg.values.length > 1 ? 'MULTIPLE_PROJECTS' : safeToken(pg.label);
       const legacyBrandFilter: FilterCriteria = bg.value ? { ...filter, brands: [bg.value] } : filter;
-      const base = legacyCall ? safeName(`${outputBaseName(legacyBrandFilter)}${mg.source && mg.target ? `_${mg.source}_${mg.target}` : ''}`) : dimensionFileName(b, a, l, pr);
+      const base = legacyCall ? safeName(`${outputBaseName(legacyBrandFilter)}_${languageCodes.join('_')}`) : dimensionFileName(b, a, l, pr);
       const fileJobs: FileJob[] = [];
       for (const fmt of formats) {
         let name = base, n = 1;
         while (usedNames.has(`${name}.${fmt}`.toLowerCase())) name = `${base} (${++n})`;
         usedNames.add(`${name}.${fmt}`.toLowerCase());
-        const targetDir = outputFolderPath(outDir, fmt, ag.label, bg.label, config);
+        const targetDir = outputFolderPath(outDir, fmt, ag.label, bg.label, selection.sources[0] ?? mg.source, config);
         const file = join(targetDir, `${name}.${fmt}`);
         mkdirSync(dirname(file), { recursive: true });
         const customers = selection.customers;

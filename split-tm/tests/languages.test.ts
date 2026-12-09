@@ -41,7 +41,7 @@ describe('multiple source languages', () => {
     expect(ds.facets().sourceLanguages).toEqual({ 'de-DE': 2, 'en-GB': 3 });
   });
 
-  it('default / All-to-All: one consolidated table, sources first, aligned, blanks kept', async () => {
+  it('default / All-to-All: source-specific files keep sources first, aligned, blanks kept', async () => {
     const { ds } = await load();
     for (const f of [{}, { allToAll: true }, { allToAll: true, sourceLanguages: ['xx'], targetLanguages: ['yy'] }]) {
       const plan = applyLanguages(filterUnits(ds.units, {}), f);
@@ -76,12 +76,14 @@ describe('multiple source languages', () => {
     expect(buildTable(p2.units, p2.columns).rows).toEqual([['Danke', 'Thanks', '']]);
   });
 
-  it('one run = one output file, with language mode and skipped records in the log', async () => {
+  it('one run creates source-specific files, with language mode and skipped records in the log', async () => {
     const { ds, dir } = await load();
     const paths = defaultPaths({ appData: join(dir, 'app'), outputRoot: join(dir, 'out') });
     const r = await processRun({ inputs: [join(dir, 'a.tmx'), join(dir, 'b.tmx')], filter: { allToAll: true }, format: 'csv', paths, dataset: ds });
     expect(readdirSync(r.outputDir)).toEqual(['CSV']);
-    expect(readdirSync(join(r.outputDir, 'CSV'))).toHaveLength(1);
+    expect(readdirSync(join(r.outputDir, 'CSV')).sort()).toEqual(['de-DE', 'en-GB']);
+    expect(readdirSync(join(r.outputDir, 'CSV', 'de-DE'))).toHaveLength(1);
+    expect(readdirSync(join(r.outputDir, 'CSV', 'en-GB'))).toHaveLength(1);
     expect(r).toMatchObject({ recordsRead: 6, recordsSelected: 4, recordsExported: 4, recordsSkipped: 1, languages: ['de_DE', 'en_GB', 'fr_FR'] });
     expect(r.warnings.join(' ')).toContain('not exported');
     const wb = new ExcelJS.Workbook(); await wb.xlsx.readFile(paths.logFile); const ws = wb.getWorksheet('Processing Log')!;
@@ -97,9 +99,12 @@ describe('multiple source languages', () => {
     const { ds, dir } = await load();
     const paths = defaultPaths({ appData: join(dir, 'app2'), outputRoot: join(dir, 'out2') });
     const r = await processRun({ inputs: [join(dir, 'a.tmx')], filter: { sourceLanguages: ['en-GB', 'de-DE'], targetLanguages: ['en-GB', 'fr-FR'] }, format: 'tmx', paths, dataset: ds });
-    const out = readFileSync(r.outputFiles[0], 'utf8');
-    expect(out).toContain('srclang="*all*"'); expect(out).toContain('xml:lang="fr-FR"'); expect(out).toContain('Danke');
-    expect(out).not.toContain('Tschüss'); expect(out).not.toContain('Kein Quelltext'); // de target of an en unit / unit without source
+    expect(r.files).toHaveLength(2);
+    const germanSource = readFileSync(r.files.find((f) => f.path.includes('de-DE'))!.path, 'utf8');
+    const englishSource = readFileSync(r.files.find((f) => f.path.includes('en-GB'))!.path, 'utf8');
+    expect(germanSource).toContain('srclang="de-DE"'); expect(germanSource).toContain('Danke');
+    expect(englishSource).toContain('srclang="en-GB"'); expect(englishSource).toContain('xml:lang="fr-FR"');
+    expect(englishSource).not.toContain('Tschüss'); expect(englishSource).not.toContain('Kein Quelltext'); // de target of an en unit / unit without source
   });
 
   it('reports a clear error when no unit has both selected languages', async () => {

@@ -39,11 +39,14 @@ describe('output folder hierarchy', () => {
       const formatDir = join(r.outputDir, format);
       expect(dirs(formatDir)).toEqual(['Approved', 'Non_Approved']);
       expect(dirs(join(formatDir, 'Approved'))).toEqual(['DOVE', 'REX']);
-      expect(dirs(join(formatDir, 'Non_Approved'))).toEqual(['DOVE', 'REX']);
-      expect(readdirSync(join(formatDir, 'Approved', 'DOVE'))).toHaveLength(1);
+      expect(dirs(join(formatDir, 'Approved', 'DOVE'))).toEqual(['en-GB']);
+      expect(dirs(join(formatDir, 'Approved', 'REX'))).toEqual(['en-GB']);
+      expect(dirs(join(formatDir, 'Non_Approved', 'DOVE'))).toEqual(['en-GB']);
+      expect(dirs(join(formatDir, 'Non_Approved', 'REX'))).toEqual(['en-GB']);
+      expect(readdirSync(join(formatDir, 'Approved', 'DOVE', 'en-GB'))).toHaveLength(1);
     }
-    expect(r.files.every((f) => f.path.includes(`${join('Approved', 'DOVE')}`) || f.path.includes(`${join('Approved', 'REX')}`) || f.path.includes(`${join('Non_Approved', 'DOVE')}`) || f.path.includes(`${join('Non_Approved', 'REX')}`))).toBe(true);
-    // Project splitting remains a file-level combination only; no project/language/market directory is introduced.
+    expect(r.files.every((f) => f.path.includes(`${join('Approved', 'DOVE', 'en-GB')}`) || f.path.includes(`${join('Approved', 'REX', 'en-GB')}`) || f.path.includes(`${join('Non_Approved', 'DOVE', 'en-GB')}`) || f.path.includes(`${join('Non_Approved', 'REX', 'en-GB')}`))).toBe(true);
+    // Project and target-market folders are not introduced; only the source-language level is added.
     expect(r.files.some((f) => f.path.includes('Project A'))).toBe(false);
   });
 
@@ -51,6 +54,7 @@ describe('output folder hierarchy', () => {
     const r = await run(config('single', 'separate'));
     for (const format of ['CSV', 'Excel']) {
       expect(dirs(join(r.outputDir, format))).toEqual(['DOVE', 'REX']);
+      expect(dirs(join(r.outputDir, format, 'DOVE'))).toEqual(['en-GB']);
     }
   });
 
@@ -58,14 +62,32 @@ describe('output folder hierarchy', () => {
     const r = await run(config('separate', 'single'));
     for (const format of ['CSV', 'Excel']) {
       expect(dirs(join(r.outputDir, format))).toEqual(['Approved', 'Non_Approved']);
-      expect(readdirSync(join(r.outputDir, format, 'Approved')).some((name) => statSync(join(r.outputDir, format, 'Approved', name)).isFile())).toBe(true);
+      expect(dirs(join(r.outputDir, format, 'Approved'))).toEqual(['en-GB']);
+      expect(readdirSync(join(r.outputDir, format, 'Approved', 'en-GB')).some((name) => statSync(join(r.outputDir, format, 'Approved', 'en-GB', name)).isFile())).toBe(true);
     }
   });
 
   it('omits both optional levels when both dimensions are Single', async () => {
     const r = await run(config('single', 'single'));
     expect(dirs(r.outputDir)).toEqual(['CSV', 'Excel']);
-    expect(readdirSync(join(r.outputDir, 'CSV')).some((name) => statSync(join(r.outputDir, 'CSV', name)).isFile())).toBe(true);
-    expect(dirs(join(r.outputDir, 'CSV'))).toEqual([]);
+    expect(dirs(join(r.outputDir, 'CSV'))).toEqual(['en-GB']);
+    expect(readdirSync(join(r.outputDir, 'CSV', 'en-GB')).some((name) => statSync(join(r.outputDir, 'CSV', 'en-GB', name)).isFile())).toBe(true);
+  });
+
+  it("creates one source-language folder per source and keeps that source's target files inside it", async () => {
+    const root = mkdtempSync(join(tmpdir(), 'split-tm-multi-source-'));
+    const input = join(root, 'multi.tmx');
+    const multi = `<?xml version="1.0"?><tmx version="1.4"><header srclang="en-GB"/><body>${
+      unit(10, 'DOVE', 'Approved', 'P1') +
+      `<tu tuid="11"><prop type="JLR">DOVE</prop><prop type="x-xtm-status">Approved</prop><prop type="x-Project">P1</prop>${tuv('de-DE', 'German source')}${tuv('fr-FR', 'French target')}${tuv('it-IT', 'Italian target')}</tu>`
+    }</body></tmx>`;
+    writeFileSync(input, multi);
+    const dataset = new Dataset(); await dataset.addTmx(input, 'multi.tmx');
+    const paths = defaultPaths({ appData: join(root, 'app'), outputRoot: join(root, 'out') });
+    const r = await processRun({ inputs: [input], filter: {}, paths, dataset, outputConfig: { brandMode: 'single', marketMode: 'combined', approvalMode: 'single', projectMode: 'single', formats: ['csv'] } });
+    expect(dirs(join(r.outputDir, 'CSV'))).toEqual(['de-DE', 'en-GB']);
+    expect(readdirSync(join(r.outputDir, 'CSV', 'en-GB'))).toHaveLength(1);
+    expect(readdirSync(join(r.outputDir, 'CSV', 'de-DE'))).toHaveLength(1);
+    expect(r.files.map((f) => f.path.split(/[\\/]/).at(-2)).sort()).toEqual(['de-DE', 'en-GB']);
   });
 });

@@ -52,36 +52,37 @@ describe('Multiple Brand output mode', () => {
   it('single brand: one file, mode forced to single even if "separate" is requested', async () => {
     const { run } = await setup();
     const r = await run({ brands: ['A'] }, 'csv', 'separate');
-    expect(r.outputMode).toBe('single'); expect(r.files).toHaveLength(1); expect(r.files[0].name).toBe('A.csv');
+    expect(r.outputMode).toBe('single'); expect(r.files).toHaveLength(1); expect(r.files[0].name).toBe('A_en-GB_de-DE_fr-FR.csv');
     expect(r.recordsSelected).toBe(3);
   });
 
-  it('three brands, Single File: one combined file, each unit once', async () => {
+  it('three brands, Single File: one combined file per source language, each unit once', async () => {
     const { run } = await setup();
     const r = await run({ brands: ['A', 'B', 'C'] }, 'tmx', 'single');
-    expect(r.outputMode).toBe('single'); expect(r.files.map((f) => f.name)).toEqual(['3 Brands.tmx']);
-    expect(await tuidsOfTmx(r.files[0].path)).toEqual(['1', '2', '3', '4', '6', '7']); // tu 1 and tu 6 carry two selected brands but appear once
+    expect(r.outputMode).toBe('single'); expect(r.files).toHaveLength(2);
+    expect(r.files.map((f) => f.path.split(/[\\/]/).at(-2))).toEqual(['de-DE', 'en-GB']);
+    expect(await tuidsOfTmx(r.files[0].path)).toEqual(['7']);
+    expect(await tuidsOfTmx(r.files[1].path)).toEqual(['1', '2', '3', '4', '6']); // one source per file; multi-brand units remain once
     expect(r).toMatchObject({ recordsSelected: 6, recordsExported: 6 });
   });
 
-  it('default mode (not passed) behaves as before: single file', async () => {
+  it('default mode (not passed) writes one combined file per source language', async () => {
     const { run } = await setup();
-    expect((await run({ brands: ['A', 'B'] })).files).toHaveLength(1);
+    expect((await run({ brands: ['A', 'B'] })).files).toHaveLength(2); // one output per source language
   });
 
-  it('three brands, Separate Files: one file per brand, ONE run id and ONE run folder', async () => {
+  it('three brands, Separate Files: one file per brand and source, ONE run id and ONE run folder', async () => {
     const { run, paths } = await setup();
     const r = await run({ brands: ['A', 'B', 'C'] }, 'csv', 'separate');
     expect(r.outputMode).toBe('separate');
-    expect(r.files.map((f) => f.name)).toEqual(['A.csv', 'B.csv', 'C.csv']);
+    expect(r.files.map((f) => f.name)).toEqual(['A_en-GB_de-DE_fr-FR.csv', 'B_de-DE_en-GB.csv', 'B_en-GB_de-DE_fr-FR.csv', 'C_en-GB_de-DE_fr-FR.csv']);
     expect(r.files.every((f) => f.path.includes(r.runId) && f.path.startsWith(r.outputDir))).toBe(true);
     expect(readdirSync(r.outputDir)).toEqual(['CSV']);
-    // Brand Separate now creates one brand directory under the selected format.
-    expect(readdirSync(join(r.outputDir, 'CSV')).sort()).toEqual(['A', 'B', 'C']);
-    for (const brand of ['A', 'B', 'C']) {
-      expect(readdirSync(join(r.outputDir, 'CSV', brand))).toEqual([`${brand}.csv`]);
-    }
-    expect(r.files.map((f) => f.records)).toEqual([3, 3, 2]);            // A: tu1,2,6  B: tu1,3,7  C: tu4,6
+    // Source-language directories sit beneath the selected format.
+    expect(readdirSync(join(r.outputDir, 'CSV')).sort()).toEqual(['de-DE', 'en-GB']);
+    expect(readdirSync(join(r.outputDir, 'CSV', 'de-DE'))).toEqual(['B_de-DE_en-GB.csv']);
+    expect(readdirSync(join(r.outputDir, 'CSV', 'en-GB')).sort()).toEqual(['A_en-GB_de-DE_fr-FR.csv', 'B_en-GB_de-DE_fr-FR.csv', 'C_en-GB_de-DE_fr-FR.csv']);
+    expect(r.files.map((f) => f.records)).toEqual([3, 1, 2, 2]);            // source-specific: A en, B de, B en, C en
     expect(r.recordsSelected).toBe(6); expect(r.recordsExported).toBe(8);  // multi-brand units appear in each of their brand files
     expect(readdirSync(join(paths.outputRoot)).length).toBe(1);           // a single dated folder
     expect(readdirSync(join(paths.outputRoot, readdirSync(paths.outputRoot)[0]))).toEqual([r.runId]);
@@ -91,11 +92,13 @@ describe('Multiple Brand output mode', () => {
     it(`Separate Files works for ${format.toUpperCase()}: right extension and only that brand's units`, async () => {
       const { run } = await setup();
       const r = await run({ brands: ['A', 'B', 'C'] }, format, 'separate');
-      expect(r.files.map((f) => f.name)).toEqual([`A.${format}`, `B.${format}`, `C.${format}`]);
-      const want: Record<string, string[]> = { A: ['1', '2', '6'], B: ['1', '3', '7'], C: ['4', '6'] };
+      expect(r.files).toHaveLength(4);
+      const want: Record<string, string[]> = { 'A|en-GB': ['1', '2', '6'], 'B|de-DE': ['7'], 'B|en-GB': ['1', '3'], 'C|en-GB': ['4', '6'] };
       for (const f of r.files) {
-        if (format === 'tmx') expect(await tuidsOfTmx(f.path)).toEqual(want[f.brand!]);
-        else expect((await rowsOf(f.path)).length - 1).toBe(want[f.brand!].length);
+        const source = f.path.split(/[\\/]/).at(-2)!;
+        const expected = want[`${f.brand}|${source}`];
+        if (format === 'tmx') expect(await tuidsOfTmx(f.path)).toEqual(expected);
+        else expect((await rowsOf(f.path)).length - 1).toBe(expected.length);
       }
     });
   }
@@ -103,14 +106,19 @@ describe('Multiple Brand output mode', () => {
   it('each brand file is its own consolidated dataset: columns follow that brand\'s languages, blanks stay blank', async () => {
     const { run } = await setup();
     const r = await run({ brands: ['A', 'B'] }, 'csv', 'separate');
-    const a = await rowsOf(r.files[0].path), b = await rowsOf(r.files[1].path);
+    const aFile = r.files.find((f) => f.brand === 'A')!;
+    const bEnglishFile = r.files.find((f) => f.brand === 'B' && f.path.split(/[\\/]/).at(-2) === 'en-GB')!;
+    const bGermanFile = r.files.find((f) => f.brand === 'B' && f.path.split(/[\\/]/).at(-2) === 'de-DE')!;
+    const a = await rowsOf(aFile.path), bEnglish = await rowsOf(bEnglishFile.path), bGerman = await rowsOf(bGermanFile.path);
     expect(a[0]).toEqual(['en_GB', 'de_DE', 'fr_FR']);
     expect(a.slice(1)).toEqual([['One tag', 'Eins', 'Un'], ['Two', 'Zwei', ''], ['Six', 'Sechs', 'Six fr']]);
-    expect(b[0]).toEqual(['de_DE', 'en_GB', 'fr_FR']);                       // B also has a German-source unit (tu 7)
-    expect(b.slice(1)).toEqual([['Eins', 'One tag', 'Un'], ['', 'Three', 'Trois'], ['Sieben', 'Seven', '']]);
+    expect(bEnglish[0]).toEqual(['en_GB', 'de_DE', 'fr_FR']);
+    expect(bEnglish.slice(1)).toEqual([['One tag', 'Eins', 'Un'], ['Three', '', 'Trois']]);
+    expect(bGerman[0]).toEqual(['de_DE', 'en_GB']);
+    expect(bGerman.slice(1)).toEqual([['Sieben', 'Seven']]);
   });
 
-  it('language selection still gives consolidated files per brand (1 source + 1 target, multi source, All-to-All)', async () => {
+  it('language selection still gives consolidated files per brand and source (1 source + 1 target, multi source, All-to-All)', async () => {
     const { run } = await setup();
     let r = await run({ brands: ['A', 'B', 'C'], sourceLanguages: ['en-GB'], targetLanguages: ['de-DE'] }, 'csv', 'separate');
     expect(r.files.map((f) => f.records)).toEqual([3, 1, 2]);                // B keeps only tu1 (tu3 has no German; tu7 is German-source)
@@ -118,15 +126,15 @@ describe('Multiple Brand output mode', () => {
     r = await run({ brands: ['A', 'B'], sourceLanguages: ['en-GB', 'de-DE'], targetLanguages: ['fr-FR'] }, 'csv', 'separate');
     expect((await rowsOf(r.files[0].path))[0]).toEqual(['en_GB', 'fr_FR']);
     r = await run({ brands: ['A', 'B'], allToAll: true }, 'csv', 'separate');
-    expect(r.files).toHaveLength(2);
+    expect(r.files).toHaveLength(3); // A has en-GB; B has de-DE and en-GB
     r = await run({ brands: ['A', 'B'], allToAll: true }, 'csv', 'single');
-    expect(r.files).toHaveLength(1);                                         // normal language selection => one consolidated file
+    expect(r.files).toHaveLength(2); // one consolidated file per source language
   });
 
   it('a brand with no matching records gets no file and a warning; the run still succeeds', async () => {
     const { run } = await setup();
     const r = await run({ brands: ['A', 'Zzz'] }, 'csv', 'separate');
-    expect(r.files.map((f) => f.name)).toEqual(['A.csv']);
+    expect(r.files.map((f) => f.name)).toEqual(['A_en-GB_de-DE_fr-FR.csv']);
     expect(r.warnings.join(' ')).toContain('No file created for Brand "Zzz"');
     await expect(run({ brands: ['Nope', 'Zzz'] }, 'csv', 'separate')).rejects.toThrow(/No records match/);
   });
@@ -134,9 +142,9 @@ describe('Multiple Brand output mode', () => {
   it('(No Brand) is a selectable brand and gets its own file; colliding names get a suffix', async () => {
     const { run } = await setup();
     let r = await run({ brands: ['A', '(No Brand)'] }, 'csv', 'separate');
-    expect(r.files.map((f) => f.name)).toEqual(['A.csv', '(No Brand).csv']); expect(r.files[1].records).toBe(1);
+    expect(r.files.map((f) => f.name)).toEqual(['A_en-GB_de-DE_fr-FR.csv', '(No Brand)_en-GB_de-DE.csv']); expect(r.files[1].records).toBe(1);
     r = await run({ brands: ['X_Y', 'X Y'] }, 'csv', 'separate');
-    expect(r.files.map((f) => f.name)).toEqual(['X Y.csv', 'X Y (2).csv']);
+    expect(r.files.map((f) => f.name)).toEqual(['X Y_en-GB_de-DE.csv', 'X Y_en-GB_de-DE (2).csv']);
   });
 
   it('writes ONE log row per run with mode, file count, file names and per-file records', async () => {
@@ -146,8 +154,9 @@ describe('Multiple Brand output mode', () => {
     expect(ws.actualRowCount).toBe(2);
     const head = (ws.getRow(1).values as string[]).slice(1), row = ws.getRow(2);
     const c = (h: string) => String(row.getCell(head.indexOf(h) + 1).value);
-    expect(c('Run ID')).toBe(r.runId); expect(c('Output Mode')).toBe('Separate Files per Brand'); expect(c('Output File Count')).toBe('3');
-    expect(c('Output File Names')).toBe('A_approved.xlsx; B_approved.xlsx; C_approved.xlsx'); expect(c('Output File Records')).toBe('A_approved.xlsx: 3; B_approved.xlsx: 2; C_approved.xlsx: 2');
+    expect(c('Run ID')).toBe(r.runId); expect(c('Output Mode')).toBe('Separate Files per Brand'); expect(c('Output File Count')).toBe('4');
+    expect(c('Output File Names')).toBe('A_approved_en-GB_de-DE_fr-FR.xlsx; B_approved_de-DE_en-GB.xlsx; B_approved_en-GB_de-DE_fr-FR.xlsx; C_approved_en-GB_de-DE_fr-FR.xlsx');
+    expect(c('Output File Records')).toBe('A_approved_en-GB_de-DE_fr-FR.xlsx: 3; B_approved_de-DE_en-GB.xlsx: 1; B_approved_en-GB_de-DE_fr-FR.xlsx: 1; C_approved_en-GB_de-DE_fr-FR.xlsx: 2');
     expect(c('Brand Selection')).toBe('A; B; C'); expect(c('Approval Selection')).toBe('approved'); expect(c('Processing Status')).toBe('Success');
     expect(c('Records Read')).toBe('10'); expect(c('Output Format')).toBe('xlsx');
     await run({ brands: ['A'] }, 'csv');

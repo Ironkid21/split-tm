@@ -43,8 +43,8 @@ describe('Split TM 2.0 output configuration', () => {
     expect(result.files.map((f) => f.records)).toEqual([1, 1, 1, 1]);
     expect(result.warnings.join(' ')).toContain('empty output combination');
     expect(readdirSync(result.outputDir).sort()).toEqual(['CSV', 'TMX']);
-    expect(readdirSync(join(result.outputDir, 'CSV'))).toHaveLength(2);
-    expect(readdirSync(join(result.outputDir, 'TMX'))).toHaveLength(2);
+    expect(readdirSync(join(result.outputDir, 'CSV')).sort()).toEqual(['de-DE', 'en-GB']);
+    expect(readdirSync(join(result.outputDir, 'TMX')).sort()).toEqual(['de-DE', 'en-GB']);
   });
 
   it('plans all output combinations from one metadata pass without per-job masks', async () => {
